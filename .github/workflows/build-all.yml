@@ -1,4 +1,4 @@
-name: StreamRix — Build All Platforms (Tauri)
+﻿name: StreamRix — Build All Platforms (Tauri)
 
 # BUILD-ONLY REPOSITORY.
 # Source lives in private repo cybermadhan01/streamrix-src.
@@ -11,6 +11,18 @@ on:
     inputs:
       version:
         description: 'Release tag, e.g. v1.0.2 (blank = auto v<run number>)'
+        required: false
+        default: ''
+      update_mode:
+        description: 'Update mode (auto | soft | required)'
+        required: false
+        default: 'auto'
+      min_supported:
+        description: 'Minimum supported version override'
+        required: false
+        default: ''
+      notes:
+        description: 'Release notes (pipe-separated)'
         required: false
         default: ''
   repository_dispatch:
@@ -92,7 +104,15 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           $nsis = Get-ChildItem "src/RUST/src-tauri/target/release/bundle/nsis/*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($nsis) { Copy-Item $nsis.FullName dist/StreamRix-Setup.exe; Write-Host "Copied NSIS installer" }
+          if ($nsis) {
+            Copy-Item $nsis.FullName dist/StreamRix-Setup.exe
+            Write-Host "Copied NSIS installer"
+            $sig = "$($nsis.FullName).sig"
+            if (Test-Path $sig) {
+              Copy-Item $sig dist/StreamRix-Setup.exe.sig
+              Write-Host "Copied NSIS updater signature"
+            }
+          }
           else { Write-Error "NSIS installer not found!"; exit 1 }
           Get-ChildItem "src/RUST/src-tauri/target/release/bundle/nsis/*.zip*" -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_.FullName dist/ }
           dir dist
@@ -105,6 +125,7 @@ jobs:
           if-no-files-found: error
           path: |
             dist/StreamRix-Setup.exe
+            dist/StreamRix-Setup.exe.sig
             dist/*.nsis.zip*
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -135,6 +156,8 @@ jobs:
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache Cargo
         uses: actions/cache@v4
@@ -149,27 +172,43 @@ jobs:
       - name: Install Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked
 
-      - name: Build macOS (ad-hoc signing, DMG)
+      - name: Build macOS (ad-hoc signing, DMG + updater)
         working-directory: src/RUST
         env:
           # Ad-hoc signing ("-") works without an Apple Developer account
           CI: "true"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          cargo tauri build \
-            --config '{"bundle":{"createUpdaterArtifacts":false,"macOS":{"signingIdentity":"-"}}}' \
-            --bundles dmg,app
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            cargo tauri build \
+              --target universal-apple-darwin \
+              --config '{"bundle":{"createUpdaterArtifacts":true,"macOS":{"signingIdentity":"-"}}}' \
+              --bundles dmg,app
+          else
+            cargo tauri build \
+              --target universal-apple-darwin \
+              --config '{"bundle":{"createUpdaterArtifacts":false,"macOS":{"signingIdentity":"-"}}}' \
+              --bundles dmg,app
+          fi
 
       - name: Collect artifacts
         run: |
           mkdir -p dist
-          DMG=$(find src/RUST/src-tauri/target/release/bundle/dmg -name "*.dmg" 2>/dev/null | head -1)
+          DMG=$(find src/RUST/src-tauri/target -path "*/release/bundle/dmg/*.dmg" 2>/dev/null | head -1)
           if [ -n "$DMG" ]; then
             cp "$DMG" dist/StreamRix.dmg
             echo "Copied DMG: $(ls -lh dist/StreamRix.dmg)"
-          else
-            # Fallback: zip the .app if DMG failed
-            APP=$(find src/RUST/src-tauri/target/release/bundle/macos -name "*.app" -type d 2>/dev/null | head -1)
-            [ -n "$APP" ] && zip -r dist/StreamRix-Mac.zip "$APP" --symlinks && echo "Fallback: zipped .app"
+          fi
+          TAR=$(find src/RUST/src-tauri/target -path "*/release/bundle/macos/*.app.tar.gz" 2>/dev/null | head -1)
+          if [ -n "$TAR" ]; then
+            cp "$TAR" dist/StreamRix.app.tar.gz
+            echo "Copied updater tar: $(ls -lh dist/StreamRix.app.tar.gz)"
+            [ -f "${TAR}.sig" ] && cp "${TAR}.sig" dist/StreamRix.app.tar.gz.sig && echo "Copied updater sig"
+          fi
+          APP=$(find src/RUST/src-tauri/target -path "*/release/bundle/macos/*.app" -type d 2>/dev/null | head -1)
+          if [ -n "$APP" ] && [ ! -f dist/StreamRix.dmg ]; then
+            zip -r dist/StreamRix-Mac.zip "$APP" --symlinks && echo "Fallback: zipped .app"
           fi
           ls -lh dist/
 
@@ -181,6 +220,8 @@ jobs:
           if-no-files-found: error
           path: |
             dist/StreamRix.dmg
+            dist/StreamRix.app.tar.gz
+            dist/StreamRix.app.tar.gz.sig
             dist/StreamRix-Mac.zip
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -248,7 +289,15 @@ jobs:
 
       - name: Build Linux
         working-directory: src/RUST
-        run: cargo tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            cargo tauri build
+          else
+            cargo tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          fi
 
       - name: Collect artifacts
         run: |
@@ -256,7 +305,13 @@ jobs:
           DEB=$(find src/RUST/src-tauri/target/release/bundle/deb -name "*.deb" 2>/dev/null | head -1)
           [ -n "$DEB" ] && cp "$DEB" dist/streamrix.deb && echo "Copied DEB"
           APPIMG=$(find src/RUST/src-tauri/target/release/bundle/appimage -name "*.AppImage" 2>/dev/null | head -1)
-          [ -n "$APPIMG" ] && cp "$APPIMG" dist/StreamRix.AppImage && echo "Copied AppImage"
+          if [ -n "$APPIMG" ]; then
+            cp "$APPIMG" dist/StreamRix.AppImage && echo "Copied AppImage"
+            [ -f "${APPIMG}.sig" ] && cp "${APPIMG}.sig" dist/StreamRix.AppImage.sig && echo "Copied AppImage sig"
+          fi
+          for f in src/RUST/src-tauri/target/release/bundle/appimage/*.AppImage.tar.gz*; do
+            [ -e "$f" ] && cp "$f" dist/
+          done
           ls -lh dist/
 
       - name: Upload Linux artifacts
@@ -268,6 +323,8 @@ jobs:
           path: |
             dist/streamrix.deb
             dist/StreamRix.AppImage
+            dist/StreamRix.AppImage.sig
+            dist/*.AppImage.tar.gz*
 
 # ─────────────────────────────────────────────────────────────────────────────
 # ANDROID — real Tauri APK
@@ -593,13 +650,24 @@ jobs:
         run: ls -lh artifacts/
 
       - name: Generate download-links.json & update.json
+        env:
+          UPDATE_MODE: ${{ github.event.inputs.update_mode || github.event.client_payload.update_mode || 'auto' }}
+          MIN_SUPPORTED: ${{ github.event.inputs.min_supported || github.event.client_payload.min_supported || '' }}
+          RELEASE_NOTES: ${{ github.event.inputs.notes || github.event.client_payload.notes || '' }}
         run: |
           python scripts/generate_download_links.py
           mkdir -p src/dist src/RUST/src-tauri/target/release/bundle/nsis
-          cp -f artifacts/streamrix.apk src/dist/ 2>/dev/null || true
-          cp -f artifacts/streamrix.ipk src/dist/ 2>/dev/null || true
+          for f in StreamRix-Setup.exe StreamRix-Setup.exe.sig StreamRix.dmg StreamRix.app.tar.gz StreamRix.app.tar.gz.sig StreamRix.AppImage StreamRix.AppImage.sig streamrix.deb streamrix.apk StreamRix.ipa streamrix.ipk; do
+            [ -f "artifacts/$f" ] && cp -f "artifacts/$f" src/dist/
+          done
           cp -f artifacts/*.nsis.zip* src/RUST/src-tauri/target/release/bundle/nsis/ 2>/dev/null || true
-          node src/tools/build-update-manifest.mjs --rollout 100
+          cp -f artifacts/*.AppImage.tar.gz* src/dist/ 2>/dev/null || true
+          curl -fsSL "https://github.com/cybermadhan01/streamrix-app/releases/latest/download/update.json" -o /tmp/prev-update.json 2>/dev/null || true
+          set -- --mode "$UPDATE_MODE" --rollout 100 --universal-mac
+          [ -s /tmp/prev-update.json ] && set -- "$@" --prev /tmp/prev-update.json
+          [ -n "$MIN_SUPPORTED" ] && set -- "$@" --min "$MIN_SUPPORTED"
+          [ -n "$RELEASE_NOTES" ] && set -- "$@" --notes "$RELEASE_NOTES"
+          node src/tools/build-update-manifest.mjs "$@"
           cp -f src/dist/update.json artifacts/update.json
           mkdir -p artifacts/bundle
           cp -f src/dist/bundle/*.json artifacts/bundle/ 2>/dev/null || true
@@ -617,10 +685,16 @@ jobs:
             artifacts/bundle/*.json
             artifacts/*.nsis.zip*
             artifacts/StreamRix-Setup.exe
+            artifacts/StreamRix-Setup.exe.sig
             artifacts/StreamRix.dmg
+            artifacts/StreamRix.app.tar.gz
+            artifacts/StreamRix.app.tar.gz.sig
             artifacts/StreamRix-Mac.zip
             artifacts/streamrix.deb
             artifacts/StreamRix.AppImage
+            artifacts/StreamRix.AppImage.sig
+            artifacts/*.AppImage.tar.gz*
             artifacts/streamrix.apk
             artifacts/StreamRix.ipa
             artifacts/streamrix.ipk
+
