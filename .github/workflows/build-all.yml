@@ -92,6 +92,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
+          Remove-Item -Recurse -Force src-tauri/target/release/bundle -ErrorAction SilentlyContinue
           $env:PATH = "${{ env.CARGO_HOME }}\bin;$env:PATH"
           if ($env:TAURI_SIGNING_PRIVATE_KEY) {
             cargo tauri build
@@ -180,6 +181,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
+          rm -rf src-tauri/target/release/bundle src-tauri/target/*/release/bundle
           if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
             cargo tauri build \
               --target universal-apple-darwin \
@@ -293,6 +295,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
+          rm -rf src-tauri/target/release/bundle src-tauri/target/*/release/bundle
           if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
             cargo tauri build
           else
@@ -302,11 +305,11 @@ jobs:
       - name: Collect artifacts
         run: |
           mkdir -p dist
-          DEB=$(find src/RUST/src-tauri/target/release/bundle/deb -name "*.deb" 2>/dev/null | head -1)
-          [ -n "$DEB" ] && cp "$DEB" dist/streamrix.deb && echo "Copied DEB"
-          APPIMG=$(find src/RUST/src-tauri/target/release/bundle/appimage -name "*.AppImage" 2>/dev/null | head -1)
+          DEB=$(ls -t src/RUST/src-tauri/target/release/bundle/deb/*.deb 2>/dev/null | head -1)
+          [ -n "$DEB" ] && cp "$DEB" dist/streamrix.deb && echo "Copied DEB: $DEB"
+          APPIMG=$(ls -t src/RUST/src-tauri/target/release/bundle/appimage/*.AppImage 2>/dev/null | head -1)
           if [ -n "$APPIMG" ]; then
-            cp "$APPIMG" dist/StreamRix.AppImage && echo "Copied AppImage"
+            cp "$APPIMG" dist/StreamRix.AppImage && echo "Copied AppImage: $APPIMG"
             [ -f "${APPIMG}.sig" ] && cp "${APPIMG}.sig" dist/StreamRix.AppImage.sig && echo "Copied AppImage sig"
           fi
           for f in src/RUST/src-tauri/target/release/bundle/appimage/*.AppImage.tar.gz*; do
