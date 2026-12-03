@@ -21,6 +21,8 @@ FILES = [
     ("android",         "streamrix.apk",           "Android / phone / tablet", "Android"),
     ("tv",              "streamrix.apk",           "Android TV / Fire TV",     "Smart TV"),
     ("webos",           "streamrix.ipk",           "LG webOS Smart TV",        "webOS TV"),
+    ("tizen",           "streamrix.wgt",           "Samsung Tizen Smart TV",   "Samsung Tizen TV"),
+    ("roku",            "streamrix-roku.zip",      "Roku TV & Streaming Sticks", "Roku TV"),
     ("mac",             "StreamRix.dmg",           "macOS disk image",         "macOS"),
     ("macZip",          "StreamRix-Mac.zip",       "macOS app bundle",         "macOS (ZIP)"),
     ("linux",           "streamrix.deb",           "Debian / Ubuntu package",  "Linux (DEB)"),
