@@ -622,12 +622,89 @@ jobs:
           if-no-files-found: error
           path: dist/streamrix.ipk
 
+# ─────────────────────────────────────────────────────────────────────────────
+# SAMSUNG TIZEN TV (.wgt) & ROKU TV (.zip)
+# ─────────────────────────────────────────────────────────────────────────────
+  build-tizen:
+    name: Samsung Tizen TV (.wgt)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout private source repo
+        uses: actions/checkout@v7
+        with:
+          repository: cybermadhan01/streamrix-src
+          token: ${{ secrets.STREAMRIX_SRC_TOKEN }}
+          path: src
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Install Python dependencies
+        run: pip install pillow
+
+      - name: Build Samsung Tizen .wgt
+        working-directory: src
+        run: python tools/build_tizen_wgt.py
+
+      - name: Collect Tizen artifact
+        run: |
+          mkdir -p dist
+          cp src/dist/streamrix.wgt dist/streamrix.wgt
+          ls -lh dist/streamrix.wgt
+
+      - name: Upload Tizen artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: tizen
+          retention-days: 7
+          if-no-files-found: error
+          path: dist/streamrix.wgt
+
+  build-roku:
+    name: Roku TV Channel (.zip)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout private source repo
+        uses: actions/checkout@v7
+        with:
+          repository: cybermadhan01/streamrix-src
+          token: ${{ secrets.STREAMRIX_SRC_TOKEN }}
+          path: src
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Install Python dependencies
+        run: pip install pillow
+
+      - name: Build Roku TV .zip
+        working-directory: src
+        run: python tools/build_roku_pkg.py
+
+      - name: Collect Roku artifact
+        run: |
+          mkdir -p dist
+          cp src/dist/streamrix-roku.zip dist/streamrix-roku.zip
+          ls -lh dist/streamrix-roku.zip
+
+      - name: Upload Roku artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: roku
+          retention-days: 7
+          if-no-files-found: error
+          path: dist/streamrix-roku.zip
+
 
 # RELEASE — collect all artifacts, publish GitHub Release, update website links
 # ─────────────────────────────────────────────────────────────────────────────
   release:
     name: Publish release + refresh website links
-    needs: [build-windows, build-macos, build-linux, build-android, build-ios, build-webos]
+    needs: [build-windows, build-macos, build-linux, build-android, build-ios, build-webos, build-tizen, build-roku]
     if: ${{ !cancelled() && needs.build-windows.result == 'success' && needs.build-linux.result == 'success' && needs.build-android.result == 'success' && needs.build-webos.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
@@ -663,7 +740,7 @@ jobs:
         run: |
           python scripts/generate_download_links.py
           mkdir -p src/dist src/RUST/src-tauri/target/release/bundle/nsis
-          for f in StreamRix-Setup.exe StreamRix-Setup.exe.sig StreamRix.dmg StreamRix.app.tar.gz StreamRix.app.tar.gz.sig StreamRix.AppImage StreamRix.AppImage.sig streamrix.deb streamrix.apk StreamRix.ipa streamrix.ipk; do
+          for f in StreamRix-Setup.exe StreamRix-Setup.exe.sig StreamRix.dmg StreamRix.app.tar.gz StreamRix.app.tar.gz.sig StreamRix.AppImage StreamRix.AppImage.sig streamrix.deb streamrix.apk StreamRix.ipa streamrix.ipk streamrix.wgt streamrix-roku.zip; do
             [ -f "artifacts/$f" ] && cp -f "artifacts/$f" src/dist/
           done
           cp -f artifacts/*.nsis.zip* src/RUST/src-tauri/target/release/bundle/nsis/ 2>/dev/null || true
@@ -703,4 +780,6 @@ jobs:
             artifacts/streamrix.apk
             artifacts/StreamRix.ipa
             artifacts/streamrix.ipk
+            artifacts/streamrix.wgt
+            artifacts/streamrix-roku.zip
 
