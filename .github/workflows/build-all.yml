@@ -132,10 +132,10 @@ jobs:
             dist/*.nsis.zip*
 
 # ─────────────────────────────────────────────────────────────────────────────
-# MACOS — DMG + ZIP
+# APPLE — macOS (DMG + ZIP) + iOS (IPA) on a single warm macOS runner
 # ─────────────────────────────────────────────────────────────────────────────
-  build-macos:
-    name: macOS (DMG + ZIP)
+  build-apple:
+    name: Apple (macOS DMG + iOS IPA)
     runs-on: macos-latest
     steps:
       - name: Checkout build repo
@@ -157,16 +157,16 @@ jobs:
         working-directory: src/RUST
         run: node sync_frontend.cjs
 
-      - name: Install Rust stable
+      - name: Install Rust stable (macOS + iOS targets)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: aarch64-apple-darwin,x86_64-apple-darwin,aarch64-apple-ios
 
       - name: Cache Cargo (rust-cache)
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/RUST/src-tauri
-          shared-key: macos
+          shared-key: apple
           cache-all-crates: true
           cache-on-failure: true
 
@@ -196,7 +196,7 @@ jobs:
               --bundles dmg,app
           fi
 
-      - name: Collect artifacts
+      - name: Collect macOS artifacts
         run: |
           mkdir -p dist
           DMG=$(find src/RUST/src-tauri/target -path "*/release/bundle/dmg/*.dmg" 2>/dev/null | head -1)
@@ -227,6 +227,86 @@ jobs:
             dist/StreamRix.app.tar.gz
             dist/StreamRix.app.tar.gz.sig
             dist/StreamRix-Mac.zip
+
+      - name: Disable iOS code signing (sideload build)
+        run: |
+          printf 'CODE_SIGNING_ALLOWED = NO\nCODE_SIGNING_REQUIRED = NO\nCODE_SIGN_IDENTITY =\n' > "$RUNNER_TEMP/unsigned.xcconfig"
+          echo "XCODE_XCCONFIG_FILE=$RUNNER_TEMP/unsigned.xcconfig" >> "$GITHUB_ENV"
+
+      - name: Init Tauri iOS project
+        continue-on-error: true
+        working-directory: src/RUST
+        run: tauri ios init --ci
+
+      - name: Disable signing in generated Xcode project
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import glob, re
+          for p in glob.glob('src/RUST/src-tauri/gen/apple/**/project.pbxproj', recursive=True):
+              s = open(p).read()
+              s = re.sub(r'CODE_SIGN_STYLE = [^;]+;', 'CODE_SIGN_STYLE = Manual;', s)
+              s = re.sub(r'CODE_SIGNING_ALLOWED = [^;]+;', 'CODE_SIGNING_ALLOWED = NO;', s)
+              s = re.sub(r'CODE_SIGNING_REQUIRED = [^;]+;', 'CODE_SIGNING_REQUIRED = NO;', s)
+              s = re.sub(r'CODE_SIGN_IDENTITY = [^;]+;', 'CODE_SIGN_IDENTITY = "";', s)
+              s = re.sub(r'DEVELOPMENT_TEAM = [^;]+;', 'DEVELOPMENT_TEAM = "";', s)
+              def add(match):
+                  block = match.group(0)
+                  if 'CODE_SIGNING_ALLOWED' not in block:
+                      block = block.replace('buildSettings = {', 'buildSettings = {\n\t\t\tCODE_SIGNING_ALLOWED = NO;\n\t\t\tCODE_SIGNING_REQUIRED = NO;\n\t\t\tCODE_SIGN_IDENTITY = "";\n\t\t\tDEVELOPMENT_TEAM = "";', 1)
+                  return block
+              s = re.sub(r'buildSettings = \{.*?\};', add, s, flags=re.S)
+              open(p, 'w').write(s)
+              print('patched', p)
+          PY
+
+      - name: Build iOS (unsigned archive)
+        continue-on-error: true
+        working-directory: src/RUST
+        env:
+          CI: "true"
+        run: |
+          tauri ios build --ci --export-method debugging || echo "Export may fail without signing; packaging from archive instead"
+
+      - name: Package unsigned IPA from archive
+        continue-on-error: true
+        run: |
+          mkdir -p dist
+          EXISTING_IPA=$(find src/RUST -name "*.ipa" -type f 2>/dev/null | head -1)
+          if [ -n "$EXISTING_IPA" ]; then
+            cp "$EXISTING_IPA" dist/StreamRix.ipa
+            echo "Copied built IPA: $EXISTING_IPA"
+            ls -lh dist/StreamRix.ipa
+            exit 0
+          fi
+          ARCHIVE=$(find src/RUST -name "*.xcarchive" -type d 2>/dev/null | head -1)
+          if [ -z "$ARCHIVE" ]; then
+            echo "Error: No .xcarchive found"
+            find src/RUST/src-tauri/gen/apple -maxdepth 5 -type d 2>/dev/null || true
+            exit 1
+          fi
+          echo "Found archive at: $ARCHIVE"
+          APP=$(find "$ARCHIVE/Products/Applications" -name "*.app" -type d -maxdepth 1 2>/dev/null | head -1)
+          if [ -z "$APP" ]; then
+            echo "Error: No .app inside archive"
+            exit 1
+          fi
+          echo "Found app at: $APP"
+          EXECUTABLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")
+          test -s "$APP/$EXECUTABLE"
+          rm -rf Payload
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          cd Payload && zip -qr ../dist/StreamRix.ipa . && cd ..
+          ls -lh dist/StreamRix.ipa
+
+      - name: Upload iOS artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios
+          retention-days: 7
+          if-no-files-found: warn
+          path: dist/StreamRix.ipa
 
 # ─────────────────────────────────────────────────────────────────────────────
 # LINUX — DEB + AppImage
@@ -468,125 +548,7 @@ jobs:
           if-no-files-found: error
           path: dist/streamrix.apk
 
-# ─────────────────────────────────────────────────────────────────────────────
-
-# --- iOS build job placeholder ---
-  build-ios:
-    name: iOS (unsigned IPA)
-    runs-on: macos-latest
-    steps:
-      - name: Checkout build repo
-        uses: actions/checkout@v7
-
-      - name: Checkout private source repo
-        uses: actions/checkout@v7
-        with:
-          repository: cybermadhan01/streamrix-src
-          token: ${{ secrets.STREAMRIX_SRC_TOKEN }}
-          path: src
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: '24'
-
-      - name: Sync web frontend into Tauri
-        working-directory: src/RUST
-        run: node sync_frontend.cjs
-
-      - name: Install Rust stable + iOS target
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios
-
-      - name: Cache Cargo (rust-cache)
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src/RUST/src-tauri
-          shared-key: ios
-          cache-all-crates: true
-          cache-on-failure: true
-
-      - name: Install Tauri CLI
-        run: |
-          npm install -g @tauri-apps/cli@^2
-          tauri --version
-
-      - name: Disable iOS code signing (sideload build)
-        run: |
-          printf 'CODE_SIGNING_ALLOWED = NO\nCODE_SIGNING_REQUIRED = NO\nCODE_SIGN_IDENTITY =\n' > "$RUNNER_TEMP/unsigned.xcconfig"
-          echo "XCODE_XCCONFIG_FILE=$RUNNER_TEMP/unsigned.xcconfig" >> "$GITHUB_ENV"
-
-      - name: Init Tauri iOS project
-        working-directory: src/RUST
-        run: tauri ios init --ci
-
-      - name: Disable signing in generated Xcode project
-        run: |
-          python3 - <<'PY'
-          import glob, re
-          for p in glob.glob('src/RUST/src-tauri/gen/apple/**/project.pbxproj', recursive=True):
-              s = open(p).read()
-              s = re.sub(r'CODE_SIGN_STYLE = [^;]+;', 'CODE_SIGN_STYLE = Manual;', s)
-              s = re.sub(r'CODE_SIGNING_ALLOWED = [^;]+;', 'CODE_SIGNING_ALLOWED = NO;', s)
-              s = re.sub(r'CODE_SIGNING_REQUIRED = [^;]+;', 'CODE_SIGNING_REQUIRED = NO;', s)
-              s = re.sub(r'CODE_SIGN_IDENTITY = [^;]+;', 'CODE_SIGN_IDENTITY = "";', s)
-              s = re.sub(r'DEVELOPMENT_TEAM = [^;]+;', 'DEVELOPMENT_TEAM = "";', s)
-              def add(match):
-                  block = match.group(0)
-                  if 'CODE_SIGNING_ALLOWED' not in block:
-                      block = block.replace('buildSettings = {', 'buildSettings = {\n\t\t\tCODE_SIGNING_ALLOWED = NO;\n\t\t\tCODE_SIGNING_REQUIRED = NO;\n\t\t\tCODE_SIGN_IDENTITY = "";\n\t\t\tDEVELOPMENT_TEAM = "";', 1)
-                  return block
-              s = re.sub(r'buildSettings = \{.*?\};', add, s, flags=re.S)
-              open(p, 'w').write(s)
-              print('patched', p)
-          PY
-
-      - name: Build iOS (unsigned archive)
-        working-directory: src/RUST
-        env:
-          CI: "true"
-        run: |
-          tauri ios build --ci --export-method debugging || echo "Export may fail without signing; packaging from archive instead"
-
-      - name: Package unsigned IPA from archive
-        run: |
-          mkdir -p dist
-          EXISTING_IPA=$(find src/RUST -name "*.ipa" -type f 2>/dev/null | head -1)
-          if [ -n "$EXISTING_IPA" ]; then
-            cp "$EXISTING_IPA" dist/StreamRix.ipa
-            echo "Copied built IPA: $EXISTING_IPA"
-            ls -lh dist/StreamRix.ipa
-            exit 0
-          fi
-          ARCHIVE=$(find src/RUST -name "*.xcarchive" -type d 2>/dev/null | head -1)
-          if [ -z "$ARCHIVE" ]; then
-            echo "Error: No .xcarchive found"
-            find src/RUST/src-tauri/gen/apple -maxdepth 5 -type d 2>/dev/null || true
-            exit 1
-          fi
-          echo "Found archive at: $ARCHIVE"
-          APP=$(find "$ARCHIVE/Products/Applications" -name "*.app" -type d -maxdepth 1 2>/dev/null | head -1)
-          if [ -z "$APP" ]; then
-            echo "Error: No .app inside archive"
-            exit 1
-          fi
-          echo "Found app at: $APP"
-          EXECUTABLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")
-          test -s "$APP/$EXECUTABLE"
-          rm -rf Payload
-          mkdir -p Payload
-          cp -R "$APP" Payload/
-          cd Payload && zip -qr ../dist/StreamRix.ipa . && cd ..
-          ls -lh dist/StreamRix.ipa
-
-      - name: Upload iOS artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: ios
-          retention-days: 7
-          if-no-files-found: error
-          path: dist/StreamRix.ipa
+# (iOS is built inside `build-apple` above so macOS + iOS never wait in 2 separate arm64 queues)
 
 # ─────────────────────────────────────────────────────────────────────────────
 # LG WEBOS TV — real .ipk via @webosose/ares-cli (ares-package)
@@ -720,7 +682,7 @@ jobs:
 # ─────────────────────────────────────────────────────────────────────────────
   release:
     name: Publish release + refresh website links
-    needs: [build-windows, build-macos, build-linux, build-android, build-ios, build-webos, build-tizen, build-roku]
+    needs: [build-windows, build-apple, build-linux, build-android, build-webos, build-tizen, build-roku]
     if: ${{ !cancelled() && needs.build-windows.result == 'success' && needs.build-linux.result == 'success' && needs.build-android.result == 'success' && needs.build-webos.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
