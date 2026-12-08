@@ -72,18 +72,21 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Cargo
-        uses: actions/cache@v6
+      - name: Cache Cargo (rust-cache)
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ${{ env.CARGO_HOME }}/registry
-            ${{ env.CARGO_HOME }}/git
-            src/RUST/src-tauri/target
-          key: windows-cargo-${{ hashFiles('src/RUST/src-tauri/Cargo.lock') }}
-          restore-keys: windows-cargo-
+          workspaces: src/RUST/src-tauri
+          shared-key: windows
+          cache-all-crates: true
+          cache-on-failure: true
 
       - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
+        shell: pwsh
+        run: |
+          npm install -g @tauri-apps/cli@^2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          tauri --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Windows
         working-directory: src/RUST
@@ -93,11 +96,10 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           Remove-Item -Recurse -Force src-tauri/target/release/bundle -ErrorAction SilentlyContinue
-          $env:PATH = "${{ env.CARGO_HOME }}\bin;$env:PATH"
           if ($env:TAURI_SIGNING_PRIVATE_KEY) {
-            cargo tauri build
+            tauri build
           } else {
-            cargo tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
+            tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
           }
 
       - name: Collect artifacts
@@ -160,18 +162,18 @@ jobs:
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
-      - name: Cache Cargo
-        uses: actions/cache@v6
+      - name: Cache Cargo (rust-cache)
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src/RUST/src-tauri/target
-          key: macos-cargo-${{ hashFiles('src/RUST/src-tauri/Cargo.lock') }}
-          restore-keys: macos-cargo-
+          workspaces: src/RUST/src-tauri
+          shared-key: macos
+          cache-all-crates: true
+          cache-on-failure: true
 
       - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
+        run: |
+          npm install -g @tauri-apps/cli@^2
+          tauri --version
 
       - name: Build macOS (ad-hoc signing, DMG + updater)
         working-directory: src/RUST
@@ -183,12 +185,12 @@ jobs:
         run: |
           rm -rf src-tauri/target/release/bundle src-tauri/target/*/release/bundle
           if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
-            cargo tauri build \
+            tauri build \
               --target universal-apple-darwin \
               --config '{"bundle":{"createUpdaterArtifacts":true,"macOS":{"signingIdentity":"-"}}}' \
               --bundles dmg,app
           else
-            cargo tauri build \
+            tauri build \
               --target universal-apple-darwin \
               --config '{"bundle":{"createUpdaterArtifacts":false,"macOS":{"signingIdentity":"-"}}}' \
               --bundles dmg,app
@@ -276,18 +278,18 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Cargo
-        uses: actions/cache@v6
+      - name: Cache Cargo (rust-cache)
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src/RUST/src-tauri/target
-          key: linux-cargo-${{ hashFiles('src/RUST/src-tauri/Cargo.lock') }}
-          restore-keys: linux-cargo-
+          workspaces: src/RUST/src-tauri
+          shared-key: linux
+          cache-all-crates: true
+          cache-on-failure: true
 
       - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
+        run: |
+          npm install -g @tauri-apps/cli@^2
+          tauri --version
 
       - name: Build Linux
         working-directory: src/RUST
@@ -297,9 +299,9 @@ jobs:
         run: |
           rm -rf src-tauri/target/release/bundle src-tauri/target/*/release/bundle
           if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
-            cargo tauri build
+            tauri build
           else
-            cargo tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
+            tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
           fi
 
       - name: Collect artifacts
@@ -367,32 +369,48 @@ jobs:
       - name: Install Rust stable + Android targets
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
 
-      - name: Install cargo-ndk
-        run: cargo install cargo-ndk
+      - name: Cache Cargo (rust-cache)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src/RUST/src-tauri
+          shared-key: android
+          cache-all-crates: true
+          cache-on-failure: true
 
-      - name: Cache Cargo
+      - name: Cache Gradle
         uses: actions/cache@v6
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src/RUST/src-tauri/target
-          key: android-cargo-${{ hashFiles('src/RUST/src-tauri/Cargo.lock') }}
-          restore-keys: android-cargo-
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: android-gradle-${{ hashFiles('src/RUST/src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties', 'src/RUST/src-tauri/gen/android/**/build.gradle*') }}
+          restore-keys: android-gradle-
 
-      - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
+      - name: Install cargo-ndk & Tauri CLI (prebuilt)
+        run: |
+          mkdir -p ~/.cargo/bin
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          if ! command -v cargo-ndk >/dev/null 2>&1; then
+            (curl -fsSL "https://github.com/bbqsrc/cargo-ndk/releases/download/v4.1.2/cargo-ndk-x86_64-unknown-linux-gnu-v4.1.2.tgz" \
+              | tar -xz --strip-components=1 -C ~/.cargo/bin) || cargo install cargo-ndk --locked
+          fi
+          npm install -g @tauri-apps/cli@^2
+          tauri --version
+          cargo ndk --version
 
       - name: Set up Android NDK
         run: |
-          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "ndk;27.0.12077973" 2>&1 | tail -5
+          if [ ! -d "$ANDROID_HOME/ndk/27.0.12077973" ]; then
+            $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "ndk;27.0.12077973" 2>&1 | tail -5
+          fi
           echo "NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> $GITHUB_ENV
 
       - name: Init Tauri Android project
         working-directory: src/RUST
-        run: cargo tauri android init
+        run: tauri android init
 
       - name: Restore APK signing keystore (if configured)
         env:
@@ -411,7 +429,7 @@ jobs:
 
       - name: Build Android APK (release)
         working-directory: src/RUST
-        run: cargo tauri android build --apk
+        run: tauri android build --apk --target aarch64 --target armv7 --target x86_64
 
       - name: Sign APK with release keystore
         env:
@@ -455,8 +473,6 @@ jobs:
 # --- iOS build job placeholder ---
   build-ios:
     name: iOS (unsigned IPA)
-    needs: [build-macos]
-    if: ${{ always() && !cancelled() }}
     runs-on: macos-latest
     steps:
       - name: Checkout build repo
@@ -483,18 +499,18 @@ jobs:
         with:
           targets: aarch64-apple-ios
 
-      - name: Cache Cargo
-        uses: actions/cache@v6
+      - name: Cache Cargo (rust-cache)
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            src/RUST/src-tauri/target
-          key: ios-cargo-${{ hashFiles('src/RUST/src-tauri/Cargo.lock') }}
-          restore-keys: ios-cargo-
+          workspaces: src/RUST/src-tauri
+          shared-key: ios
+          cache-all-crates: true
+          cache-on-failure: true
 
       - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
+        run: |
+          npm install -g @tauri-apps/cli@^2
+          tauri --version
 
       - name: Disable iOS code signing (sideload build)
         run: |
@@ -503,7 +519,7 @@ jobs:
 
       - name: Init Tauri iOS project
         working-directory: src/RUST
-        run: cargo tauri ios init --ci
+        run: tauri ios init --ci
 
       - name: Disable signing in generated Xcode project
         run: |
@@ -531,7 +547,7 @@ jobs:
         env:
           CI: "true"
         run: |
-          cargo tauri ios build --ci --export-method debugging || echo "Export may fail without signing; packaging from archive instead"
+          tauri ios build --ci --export-method debugging || echo "Export may fail without signing; packaging from archive instead"
 
       - name: Package unsigned IPA from archive
         run: |
